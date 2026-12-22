@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from github_manager.core.database import AccountRecord, DatabaseService
 from github_manager.core.logging import get_logger
@@ -111,7 +111,7 @@ class AccountService:
         rec = self._db.get_account(username)
         if rec is None:
             raise AccountNotFoundError(f"Account {username!r} is not connected.")
-        return self._usable_token(rec)
+        return self._usable_token(rec, refresh_if_expired=True)
 
     def _view(self, rec: AccountRecord) -> AccountView:
         try:
@@ -161,6 +161,9 @@ class AccountService:
             last_error=None,
             auth_method="existing",
             user_id=identity.user_id,
+            # A manually supplied token must not be refreshed with an old OAuth refresh token.
+            refresh_token_encrypted="",
+            token_expires_at=None,
         )
         assert updated is not None
         self._activity.record(rec.username, "token_updated", status="success")
@@ -221,6 +224,8 @@ class AccountService:
         updated = self._db.update_account(
             rec.username,
             token_encrypted=self._security.encrypt(token.access_token),
+            refresh_token_encrypted=self._encrypt_refresh(token),
+            token_expires_at=_expiry(token),
             avatar_url=identity.avatar_url,
             html_url=identity.html_url,
             scopes=identity.scopes_text,
@@ -249,6 +254,8 @@ class AccountService:
         rec = self._db.add_account(
             username=identity.username,
             token_encrypted=self._security.encrypt(token.access_token),
+            refresh_token_encrypted=self._encrypt_refresh(token),
+            token_expires_at=_expiry(token),
             avatar_url=identity.avatar_url,
             html_url=identity.html_url,
             scopes=identity.scopes_text,
@@ -269,14 +276,51 @@ class AccountService:
         self._activity.record(rec.username, "logout", status="success")
         log.info("Logged out: %s", rec.username)
 
-    def _usable_token(self, rec: AccountRecord) -> str:
+    def _usable_token(self, rec: AccountRecord, *, refresh_if_expired: bool = False) -> str:
         if rec.auth_method == "github_app":
             raise AuthError(
                 f"Account {rec.username!r} used the retired GitHub App login. "
                 f"Log in again with the OAuth App (`gam auth login` in the CLI, "
                 f"or Re-login in the GUI)."
             )
+        if refresh_if_expired and _token_expired(rec.token_expires_at):
+            return self._refresh_token(rec)
         return self._security.decrypt(rec.token_encrypted)
+
+    def _encrypt_refresh(self, token: OAuthToken) -> str:
+        if not token.refresh_token:
+            return ""
+        return self._security.encrypt(token.refresh_token)
+
+    def _refresh_token(self, rec: AccountRecord) -> str:
+        """Get a new access token with the stored refresh token (Token expiration on)."""
+        if not rec.refresh_token_encrypted:
+            raise AuthError(
+                f"Access token for {rec.username!r} expired and no refresh token is stored. "
+                f"Re-login: `gam auth login --relogin {rec.username}` or Re-login in the GUI."
+            )
+        try:
+            refresh_token = self._security.decrypt(rec.refresh_token_encrypted)
+        except SecurityError as exc:
+            raise AuthError(str(exc)) from exc
+        try:
+            token = self._oauth_client().refresh_access_token(refresh_token)
+        except DeviceFlowError as exc:
+            raise AuthError(
+                f"Could not refresh the access token for {rec.username!r}: {exc}. "
+                f"Re-login: `gam auth login --relogin {rec.username}` or Re-login in the GUI."
+            ) from exc
+        updated = self._db.update_account(
+            rec.username,
+            token_encrypted=self._security.encrypt(token.access_token),
+            refresh_token_encrypted=self._encrypt_refresh(token) or rec.refresh_token_encrypted,
+            token_expires_at=_expiry(token),
+            last_error=None,
+        )
+        assert updated is not None
+        self._activity.record(rec.username, "token_refreshed", status="success")
+        log.info("OAuth App token refreshed: %s", rec.username)
+        return token.access_token
 
     def _reject_duplicate(self, username: str) -> None:
         if self._db.get_account(username) is not None:
@@ -291,13 +335,30 @@ class AccountService:
         if rec is None:
             raise AccountNotFoundError(f"Account {username!r} is not connected.")
         try:
-            token = self._usable_token(rec)
+            token = self._usable_token(rec, refresh_if_expired=True)
         except (SecurityError, GitHubAPIError) as exc:
             self._mark_invalid(rec.username, str(exc))
             self._activity.record(rec.username, "validate", status="error", message=str(exc))
             return ValidationResult(rec.username, False, "Invalid", str(exc))
         try:
             identity = gh_accounts.get_authenticated_user(self._client, token)
+        except AuthError as exc:
+            # A token that expired mid-flight (e.g. just after the expiry check) can
+            # still be recovered once with the refresh token.
+            if not rec.refresh_token_encrypted:
+                self._mark_invalid(rec.username, str(exc))
+                self._activity.record(rec.username, "validate", status="error", message=str(exc))
+                return ValidationResult(rec.username, False, "Invalid", str(exc))
+            try:
+                fresh = self._db.get_account(rec.username) or rec
+                token = self._refresh_token(fresh)
+                identity = gh_accounts.get_authenticated_user(self._client, token)
+            except (SecurityError, GitHubAPIError, AuthError) as retry_exc:
+                self._mark_invalid(rec.username, str(retry_exc))
+                self._activity.record(
+                    rec.username, "validate", status="error", message=str(retry_exc)
+                )
+                return ValidationResult(rec.username, False, "Invalid", str(retry_exc))
         except GitHubAPIError as exc:
             self._mark_invalid(rec.username, str(exc))
             self._activity.record(rec.username, "validate", status="error", message=str(exc))
@@ -344,3 +405,22 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _expiry(token: OAuthToken) -> str | None:
+    """ISO expiry for a token whose OAuth App has Token expiration enabled."""
+    if token.expires_in <= 0:
+        return None
+    return (datetime.now(UTC) + timedelta(seconds=int(token.expires_in))).isoformat(
+        timespec="seconds"
+    )
+
+
+def _token_expired(expires_at: str | None, skew_seconds: int = 60) -> bool:
+    if not expires_at:
+        return False
+    try:
+        when = datetime.fromisoformat(expires_at)
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return datetime.now(UTC) + timedelta(seconds=skew_seconds) >= when

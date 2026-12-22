@@ -2,8 +2,9 @@
 
 Only the OAuth App Client ID is needed: a desktop app with Device Flow enabled acts
 as a public OAuth client. Tokens are ``gho_`` user tokens that act purely as the
-signed-in user, so nothing is installed on repositories or organisations. The token
-response carries no expiry and no refresh token for a public client.
+signed-in user, so nothing is installed on repositories or organisations. Tokens
+normally carry no expiry; if the OAuth App's "Token expiration" feature is enabled,
+GitHub also returns ``refresh_token`` and ``expires_in`` and GAM refreshes them.
 """
 
 from __future__ import annotations
@@ -78,6 +79,8 @@ class OAuthToken:
     access_token: str
     token_type: str = "bearer"
     scope: str = ""
+    refresh_token: str = ""
+    expires_in: int = 0  # 0 = token does not expire
 
 
 def _message(payload: dict[str, Any]) -> str:
@@ -94,6 +97,8 @@ def _token_from(payload: dict[str, Any]) -> OAuthToken | None:
         access_token=access_token,
         token_type=str(payload.get("token_type") or "bearer"),
         scope=str(payload.get("scope") or ""),
+        refresh_token=str(payload.get("refresh_token") or ""),
+        expires_in=int(payload.get("expires_in") or 0),
     )
 
 
@@ -215,3 +220,20 @@ class DeviceFlowClient:
             if token is None:
                 raise DeviceFlowError("GitHub did not return an access token.")
             return token
+
+    def refresh_access_token(self, refresh_token: str) -> OAuthToken:
+        """Exchange a refresh token for a fresh access token (when token expiry is on)."""
+        payload = self._post(
+            TOKEN_PATH,
+            {
+                "client_id": self._client_id_value(),
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+        )
+        if payload.get("error"):
+            raise DeviceFlowError(_message(payload))
+        token = _token_from(payload)
+        if token is None:
+            raise DeviceFlowError("GitHub did not return a refreshed access token.")
+        return token

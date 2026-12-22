@@ -1,6 +1,6 @@
 # GitHub Account Manager (GAM)
 
-[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/) [![Version](https://img.shields.io/badge/version-0.0.1-2da44e)](src/github_manager/version.py) [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=windows&logoColor=white)](#requirements) [![GUI](https://img.shields.io/badge/GUI-CustomTkinter-1f6feb)](https://github.com/TomSchimansky/CustomTkinter) [![CLI](https://img.shields.io/badge/CLI-Typer%20%2B%20Rich-009688)](https://typer.tiangolo.com/) [![Tests](https://img.shields.io/badge/tests-124%20passed-2da44e)](tests/) [![Ruff](https://img.shields.io/badge/lint-ruff-d7ff64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/) [![Security](https://img.shields.io/badge/tokens-Fernet%20%2B%20keyring-8957e5)](#security-model) [![Auth](https://img.shields.io/badge/auth-OAuth%20App%20%2B%20PAT-181717?logo=github&logoColor=white)](#authentication) [![Storage](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)](#configuration-directory) [![License](https://img.shields.io/badge/license-not%20specified-6e7781)](#license)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/) [![Version](https://img.shields.io/badge/version-0.0.1-2da44e)](src/github_manager/version.py) [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=windows&logoColor=white)](#requirements) [![GUI](https://img.shields.io/badge/GUI-CustomTkinter-1f6feb)](https://github.com/TomSchimansky/CustomTkinter) [![CLI](https://img.shields.io/badge/CLI-Typer%20%2B%20Rich-009688)](https://typer.tiangolo.com/) [![Tests](https://img.shields.io/badge/tests-131%20passed-2da44e)](tests/) [![Ruff](https://img.shields.io/badge/lint-ruff-d7ff64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/) [![Security](https://img.shields.io/badge/tokens-Fernet%20%2B%20keyring-8957e5)](#security-model) [![Auth](https://img.shields.io/badge/auth-OAuth%20App%20%2B%20PAT-181717?logo=github&logoColor=white)](#authentication) [![Storage](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)](#configuration-directory) [![License](https://img.shields.io/badge/license-not%20specified-6e7781)](#license)
 
 A desktop GUI (CustomTkinter) and CLI (Typer + Rich) for managing multiple GitHub
 accounts. Sign in with the GAM OAuth App (device flow) or an optional Personal Access
@@ -21,8 +21,10 @@ immediately and vice versa.
   revalidate all accounts. Duplicate usernames are rejected.
 - **Two login methods** — sign in with the **GAM GitHub OAuth App** (Device Flow: open a
   page, type a short code — no token to create or paste) or a Personal Access Token. OAuth
-  App tokens do not expire (no refresh token, no Client Secret). The Client ID ships with
-  the app; users never configure it.
+  App tokens work with GitHub's optional "Token expiration" feature (8 h expiry,
+  automatic refresh with the encrypted refresh token) and with non-expiring tokens
+  (no refresh token, no Client Secret). The Client ID ships with the app; users never
+  configure it.
 - **Encrypted storage** — tokens are encrypted with Fernet before being written to
   SQLite. The encryption key lives in the OS keyring (Windows Credential Manager,
   macOS Keychain, Linux Secret Service). Plaintext tokens are never stored on disk.
@@ -111,9 +113,13 @@ gam auth logout USERNAME                    # disconnect (deletes stored credent
 
 OAuth App login prints a one-time code and the verification URL, waits for you to approve
 it, then stores the resulting `gho_` user token encrypted. The app requests only
-`public_repo` + `user:follow`; a token granted without both is rejected. Tokens do not
-expire and there is no refresh flow; revoking the app on GitHub invalidates them (the
-account is marked invalid on the next validation — use `--relogin` or Re-login).
+`public_repo` + `user:follow`; a token granted without both is rejected. If "Token
+expiration" is enabled on the OAuth App, GitHub also returns a refresh token and an
+8-hour expiry: both are stored encrypted, the access token is refreshed automatically
+before it expires (or after a 401), and a rotated refresh token is saved. Without that
+feature (or for existing/PAT tokens) nothing expires and no refresh happens; revoking the
+app on GitHub invalidates the account on the next validation — use `--relogin` or
+Re-login.
 `gam account add` keeps working for PATs.
 
 ### Accounts

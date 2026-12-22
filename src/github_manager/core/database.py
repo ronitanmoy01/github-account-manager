@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     last_checked_at TEXT,
     last_error TEXT,
     auth_method TEXT NOT NULL DEFAULT 'existing',
-    user_id INTEGER
+    user_id INTEGER,
+    refresh_token_encrypted TEXT NOT NULL DEFAULT '',
+    token_expires_at TEXT
 );
 CREATE TABLE IF NOT EXISTS activity_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +59,8 @@ class AccountRecord:
     last_error: str | None
     auth_method: str = "existing"
     user_id: int | None = None
+    refresh_token_encrypted: str = ""
+    token_expires_at: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> AccountRecord:
@@ -119,6 +123,8 @@ class DatabaseService:
         additions = {
             "auth_method": "TEXT NOT NULL DEFAULT 'existing'",
             "user_id": "INTEGER",
+            "refresh_token_encrypted": "TEXT NOT NULL DEFAULT ''",
+            "token_expires_at": "TEXT",
         }
         for column, ddl in additions.items():
             if column not in existing:
@@ -135,13 +141,16 @@ class DatabaseService:
         status: str = "connected",
         auth_method: str = "existing",
         user_id: int | None = None,
+        refresh_token_encrypted: str = "",
+        token_expires_at: str | None = None,
     ) -> AccountRecord:
         now = utc_now()
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO accounts (username, token_encrypted, avatar_url, html_url, scopes,"
-                " status, created_at, updated_at, auth_method, user_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " status, created_at, updated_at, auth_method, user_id,"
+                " refresh_token_encrypted, token_expires_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     username,
                     token_encrypted,
@@ -153,6 +162,8 @@ class DatabaseService:
                     now,
                     auth_method,
                     user_id,
+                    refresh_token_encrypted,
+                    token_expires_at,
                 ),
             )
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -184,6 +195,8 @@ class DatabaseService:
             "last_error",
             "auth_method",
             "user_id",
+            "refresh_token_encrypted",
+            "token_expires_at",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:

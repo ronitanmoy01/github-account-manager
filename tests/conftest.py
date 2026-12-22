@@ -139,7 +139,10 @@ class FakeGitHub:
                     "avatar_url": f"https://avatars.githubusercontent.com/{user}",
                     "html_url": f"https://github.com/{user}",
                 },
-                headers={"x-oauth-scopes": "public_repo user:follow", "x-ratelimit-remaining": "4999"},
+                headers={
+                    "x-oauth-scopes": "public_repo user:follow",
+                    "x-ratelimit-remaining": "4999",
+                },
                 request=request,
             )
 
@@ -219,8 +222,12 @@ class FakeOAuth:
     user_code: str = "ABCD-1234"
     device_code: str = "device-code-1"
     interval: int = 1
-    expires_in: int = 900
+    token_expires_in: int = 0  # > 0: token response carries refresh_token + expires_in
+    expires_in: int = 900  # device-code lifetime
     access_token: str = "gho_oauthapptoken_0000000000"
+    refresh_token: str = "ghr_oauthapprefresh_0000000"
+    refresh_access_token: str = "gho_refreshed_000000000000"
+    refreshed: list[dict[str, str]] = field(default_factory=list)
     device_flow_disabled: bool = False
     # Queued token-endpoint payloads; empty queue → success payload.
     script: list[dict[str, Any]] = field(default_factory=list)
@@ -254,17 +261,30 @@ class FakeOAuth:
                 return httpx.Response(
                     200, json={"error": "incorrect_client_credentials"}, request=request
                 )
+            if form.get("grant_type") == "refresh_token":
+                self.refreshed.append(form)
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": self.refresh_access_token,
+                        "token_type": "bearer",
+                        "scope": "public_repo user:follow",
+                        "refresh_token": "ghr_rotated_0000000000000000",
+                        "expires_in": 28800,
+                    },
+                    request=request,
+                )
             if self.script:
                 return httpx.Response(200, json=self.script.pop(0), request=request)
-            return httpx.Response(
-                200,
-                json={
-                    "access_token": self.access_token,
-                    "token_type": "bearer",
-                    "scope": "public_repo user:follow",
-                },
-                request=request,
-            )
+            body: dict[str, Any] = {
+                "access_token": self.access_token,
+                "token_type": "bearer",
+                "scope": "public_repo user:follow",
+            }
+            if self.token_expires_in > 0:
+                body["refresh_token"] = self.refresh_token
+                body["expires_in"] = self.token_expires_in
+            return httpx.Response(200, json=body, request=request)
         return httpx.Response(404, json={"message": f"Unhandled {path}"}, request=request)
 
 

@@ -55,9 +55,7 @@ def test_version_module_is_the_single_source():
 def test_client_id_is_bundled_and_only_env_overridable(monkeypatch, tmp_path):
     monkeypatch.delenv(version.CLIENT_ID_ENV, raising=False)
     assert Config().github_client_id == version.GITHUB_CLIENT_ID
-    assert ConfigurationService(tmp_path).load().github_client_id == (
-        version.GITHUB_CLIENT_ID
-    )
+    assert ConfigurationService(tmp_path).load().github_client_id == (version.GITHUB_CLIENT_ID)
     monkeypatch.setenv(version.CLIENT_ID_ENV, "env-client")
     assert ConfigurationService(tmp_path).load().github_client_id == "env-client"
 
@@ -216,17 +214,13 @@ def test_device_login_rejects_already_connected_account(app_ctx):
         app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
 
 
-def test_device_login_rejects_token_missing_required_scopes(
-    make_ctx, fake_github, fake_oauth
-):
+def test_device_login_rejects_token_missing_required_scopes(make_ctx, fake_github, fake_oauth):
     fake_github.add_identity("alice", fake_oauth.access_token)
 
     def narrow_scope_handler(request):
         resp = fake_github.handler(request)
         if request.url.path == "/user" and resp.status_code == 200:
-            return httpx.Response(
-                200, json=resp.json(), headers={"x-oauth-scopes": "public_repo"}
-            )
+            return httpx.Response(200, json=resp.json(), headers={"x-oauth-scopes": "public_repo"})
         return resp
 
     context = make_ctx(handler=narrow_scope_handler)
@@ -242,9 +236,7 @@ def test_device_login_rejects_token_missing_required_scopes(
 def test_device_relogin_replaces_pat_with_oauth_app(app_ctx, fake_oauth, fake_github):
     app_ctx.accounts.add_account(TOKENS["alice"])
     fake_github.add_identity("alice", fake_oauth.access_token)
-    view = app_ctx.accounts.complete_device_relogin(
-        "alice", app_ctx.accounts.start_device_login()
-    )
+    view = app_ctx.accounts.complete_device_relogin("alice", app_ctx.accounts.start_device_login())
     assert view.auth_label == "OAuth App"
     assert app_ctx.accounts.get_token("alice") == fake_oauth.access_token
     assert app_ctx.activity.list()[0].action == "token_updated"
@@ -349,6 +341,107 @@ def test_oauth_app_revoked_token_is_detected(oauth_ctx, fake_github, fake_oauth)
     oauth_ctx.accounts.complete_device_login(oauth_ctx.accounts.start_device_login())
     fake_github.revoked.add(fake_oauth.access_token)
     assert oauth_ctx.accounts.validate_account("alice").valid is False
+
+
+# ----- token expiration (optional OAuth App feature) ----------------------
+def test_token_without_expiry_stores_no_refresh_token(app_ctx):
+    app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
+    rec = app_ctx.accounts.get_account("alice").record
+    assert rec.refresh_token_encrypted == ""
+    assert rec.token_expires_at is None
+
+
+def test_expiring_token_stores_encrypted_refresh_token_and_expiry(app_ctx, fake_oauth):
+    fake_oauth.token_expires_in = 28800
+    app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
+    rec = app_ctx.accounts.get_account("alice").record
+    assert (
+        rec.refresh_token_encrypted and fake_oauth.refresh_token not in rec.refresh_token_encrypted
+    )
+    assert rec.token_expires_at is not None
+    # Token is still fresh, so no refresh call yet.
+    assert app_ctx.accounts.get_token("alice") == fake_oauth.access_token
+    assert fake_oauth.refreshed == []
+
+
+def test_expired_token_is_refreshed_and_rotated_refresh_token_saved(app_ctx, fake_oauth):
+    fake_oauth.token_expires_in = 28800
+    app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
+    # Force the stored expiry into the past.
+    app_ctx.database.update_account("alice", token_expires_at="2020-01-01T00:00:00+00:00")
+    token = app_ctx.accounts.get_token("alice")
+    assert token == fake_oauth.refresh_access_token
+    assert len(fake_oauth.refreshed) == 1
+    sent = fake_oauth.refreshed[0]
+    assert sent["grant_type"] == "refresh_token"
+    assert sent["refresh_token"] == fake_oauth.refresh_token
+    assert sent["client_id"] == fake_oauth.client_id and "client_secret" not in sent
+    rec = app_ctx.accounts.get_account("alice").record
+    assert rec.token_expires_at > "2020-01-01T00:00:00+00:00"
+    # Rotated refresh token was stored encrypted.
+    assert fake_oauth.refresh_token not in rec.refresh_token_encrypted
+    assert app_ctx.accounts.get_token("alice") == fake_oauth.refresh_access_token
+    assert len(fake_oauth.refreshed) == 1  # second read uses the fresh token
+    assert app_ctx.activity.list()[0].action == "token_refreshed"
+
+
+def test_validate_refreshes_expired_token(app_ctx, fake_oauth, fake_github):
+    fake_oauth.token_expires_in = 28800
+    app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
+    # The refreshed token belongs to the same user (alice) in the fake API.
+    fake_github.add_identity("alice", fake_oauth.refresh_access_token)
+    app_ctx.database.update_account("alice", token_expires_at="2020-01-01T00:00:00+00:00")
+    result = app_ctx.accounts.validate_account("alice")
+    assert result.valid is True
+    assert len(fake_oauth.refreshed) == 1
+
+
+def test_failed_refresh_marks_account_invalid_clearly(app_ctx, fake_oauth):
+    fake_oauth.token_expires_in = 28800
+    app_ctx.accounts.complete_device_login(app_ctx.accounts.start_device_login())
+    app_ctx.database.update_account("alice", token_expires_at="2020-01-01T00:00:00+00:00")
+    # Valid refresh-token grant revoked by GitHub on the next refresh attempt.
+    fake_oauth.refreshed.append({"revoked": "1"})
+    original = fake_oauth.handler
+
+    def failing_refresh(request):
+        if request.url.path == "/login/oauth/access_token":
+            form = request.content.decode()
+            if "refresh_token" in form:
+                return httpx.Response(200, json={"error": "bad_refresh_token"}, request=request)
+        return original(request)
+
+    app_ctx.oauth._http.close()
+    app_ctx.oauth._http = httpx.Client(
+        base_url="https://github.com",
+        transport=httpx.MockTransport(failing_refresh),
+        headers={"Accept": "application/json", "User-Agent": "test"},
+    )
+    result = app_ctx.accounts.validate_account("alice")
+    assert result.valid is False and "Re-login" in result.message
+    assert app_ctx.accounts.get_account("alice").status == "Invalid"
+
+
+def test_device_flow_refresh_call_sends_no_client_secret(fake_oauth):
+    flow = _flow(fake_oauth)
+    token = flow.refresh_access_token(fake_oauth.refresh_token)
+    assert token.access_token == fake_oauth.refresh_access_token
+    assert token.refresh_token == "ghr_rotated_0000000000000000"
+    assert token.expires_in == 28800
+    sent = fake_oauth.calls_for("/login/oauth/access_token")[0].body
+    assert sent == {
+        "client_id": fake_oauth.client_id,
+        "grant_type": "refresh_token",
+        "refresh_token": fake_oauth.refresh_token,
+    }
+
+
+def test_pat_accounts_are_never_refreshed(app_ctx, fake_oauth, fake_github):
+    fake_oauth.token_expires_in = 28800
+    app_ctx.accounts.add_account(TOKENS["bob"])
+    assert app_ctx.accounts.validate_account("bob").valid is True
+    assert app_ctx.accounts.get_token("bob") == TOKENS["bob"]
+    assert fake_oauth.refreshed == []
 
 
 # ----- CLI ----------------------------------------------------------------
