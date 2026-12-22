@@ -1,0 +1,47 @@
+[project]
+name = "github-account-manager"
+dynamic = ["version"]
+description = "Desktop GUI and CLI manager for multiple GitHub accounts using personal access tokens."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "customtkinter>=5.2.2",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "httpx>=0.27.0",
+    "cryptography>=42.0.0",
+    "keyring>=25.0.0",
+    "pillow>=10.0.0",
+]
+
+[project.scripts]
+gam = "github_manager.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/github_manager"]
+
+[tool.hatch.version]
+path = "src/github_manager/version.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
