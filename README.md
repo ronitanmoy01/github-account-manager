@@ -1,6 +1,6 @@
 # GitHub Account Manager (GAM)
 
-[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/) [![Version](https://img.shields.io/badge/version-0.0.1-2da44e)](src/github_manager/version.py) [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=windows&logoColor=white)](#requirements) [![GUI](https://img.shields.io/badge/GUI-CustomTkinter-1f6feb)](https://github.com/TomSchimansky/CustomTkinter) [![CLI](https://img.shields.io/badge/CLI-Typer%20%2B%20Rich-009688)](https://typer.tiangolo.com/) [![Tests](https://img.shields.io/badge/tests-131%20passed-2da44e)](tests/) [![Ruff](https://img.shields.io/badge/lint-ruff-d7ff64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/) [![Security](https://img.shields.io/badge/tokens-Fernet%20%2B%20keyring-8957e5)](#security-model) [![Auth](https://img.shields.io/badge/auth-OAuth%20App%20%2B%20PAT-181717?logo=github&logoColor=white)](#authentication) [![Storage](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)](#configuration-directory) [![License](https://img.shields.io/badge/license-not%20specified-6e7781)](#license)
+[![Repository](https://img.shields.io/badge/GitHub-ronitanmoy01%2Fgithub--account--manager-181717?logo=github&logoColor=white)](https://github.com/ronitanmoy01/github-account-manager) [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/) [![Version](https://img.shields.io/badge/version-0.0.1-2da44e)](src/github_manager/version.py) [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?logo=windows&logoColor=white)](#requirements) [![GUI](https://img.shields.io/badge/GUI-CustomTkinter-1f6feb)](https://github.com/TomSchimansky/CustomTkinter) [![CLI](https://img.shields.io/badge/CLI-Typer%20%2B%20Rich-009688)](https://typer.tiangolo.com/) [![Tests](https://img.shields.io/badge/tests-131%20passed-2da44e)](tests/) [![Ruff](https://img.shields.io/badge/lint-ruff-d7ff64?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/) [![Security](https://img.shields.io/badge/tokens-Fernet%20%2B%20keyring-8957e5)](#security-model) [![Auth](https://img.shields.io/badge/auth-OAuth%20App%20%2B%20PAT-181717?logo=github&logoColor=white)](#authentication) [![Storage](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)](#configuration-directory) [![License](https://img.shields.io/badge/license-not%20specified-6e7781)](#license)
 
 A desktop GUI (CustomTkinter) and CLI (Typer + Rich) for managing multiple GitHub
 accounts. Sign in with the GAM OAuth App (device flow) or an optional Personal Access
@@ -57,7 +57,7 @@ immediately and vice versa.
 ## Installation
 
 ```powershell
-git clone <repo-url> github-account-manager
+git clone https://github.com/ronitanmoy01/github-account-manager.git github-account-manager
 cd github-account-manager
 uv sync
 ```
