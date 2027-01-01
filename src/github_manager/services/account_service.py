@@ -72,6 +72,15 @@ class AccountView:
     def auth_label(self) -> str:
         return AUTH_LABELS.get(self.record.auth_method, "PAT")
 
+    @property
+    def refresh_label(self) -> str:
+        rec = self.record
+        if not rec.refresh_token_encrypted:
+            return "—"
+        if not rec.token_expires_at:
+            return "Stored"
+        return f"{rec.token_expires_at.replace('T', ' ')[:16]} UTC"
+
 
 @dataclass
 class ValidationResult:

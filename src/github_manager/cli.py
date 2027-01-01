@@ -26,7 +26,9 @@ app = typer.Typer(
 )
 account_app = typer.Typer(help="Add, list, validate and remove connected accounts.")
 repo_app = typer.Typer(help="Look up repositories and star/unstar from one or all accounts.")
-star_app = typer.Typer(help="Star Manager: status, star and unstar one repository for one or all accounts.")
+star_app = typer.Typer(
+    help="Star Manager: status, star and unstar one repository for one or all accounts."
+)
 follow_app = typer.Typer(help="Look up users and follow/unfollow from one or all accounts.")
 config_app = typer.Typer(help="Show and change configuration.")
 auth_app = typer.Typer(help="Sign in with GitHub (OAuth device flow or a PAT) and manage sessions.")
@@ -84,17 +86,16 @@ def _handle(func: Callable[[], None]) -> None:
 
 
 def _print_account_panel(view, title: str = "Account added") -> None:
-    console.print(
-        Panel(
-            f"[bold green]Connected[/bold green] [bold]{view.username}[/bold]\n"
-            f"Method: {view.auth_label}\n"
-            f"Avatar: {view.avatar_url or '—'}\n"
-            f"Token:  {view.masked_token}\n"
-            f"Scopes: {', '.join(view.scopes) or '(none reported)'}",
-            title=title,
-            border_style="green",
-        )
+    summary = (
+        f"[bold green]Connected[/bold green] [bold]{view.username}[/bold]\n"
+        f"Method: {view.auth_label}\n"
+        f"Avatar: {view.avatar_url or '—'}\n"
+        f"Token:  {view.masked_token}\n"
+        f"Scopes: {', '.join(view.scopes) or '(none reported)'}"
     )
+    if view.refresh_label != "—":
+        summary += f"\nRefresh token: {view.refresh_label}"
+    console.print(Panel(summary, title=title, border_style="green"))
 
 
 def _version_callback(value: bool) -> None:
@@ -193,6 +194,7 @@ def _account_list() -> None:
     table.add_column("Status")
     table.add_column("Auth")
     table.add_column("Token")
+    table.add_column("Refresh exp.")
     table.add_column("Scopes")
     table.add_column("Last checked")
     for view in views:
@@ -202,6 +204,7 @@ def _account_list() -> None:
             f"[{color}]{view.status}[/{color}]",
             view.auth_label,
             view.masked_token,
+            view.refresh_label,
             ", ".join(view.scopes) or "—",
             (view.record.last_checked_at or "never").replace("T", " ")[:19],
         )
@@ -224,6 +227,7 @@ def _account_show(username: str) -> None:
     table.add_row("Status", view.status)
     table.add_row("Auth method", view.auth_label)
     table.add_row("Token", view.masked_token)
+    table.add_row("Refresh exp.", view.refresh_label)
     table.add_row("Scopes", ", ".join(view.scopes) or "—")
     table.add_row("Profile", view.html_url or "—")
     table.add_row("Avatar", view.avatar_url or "—")
@@ -684,12 +688,14 @@ def _auth_status() -> None:
     table.add_column("Account", style="bold")
     table.add_column("Method")
     table.add_column("Status")
+    table.add_column("Refresh exp.")
     for view in views:
         color = "green" if view.record.is_valid else "red"
         table.add_row(
             view.username,
             view.auth_label,
             f"[{color}]{view.status}[/{color}]",
+            view.refresh_label,
         )
     console.print(table)
 

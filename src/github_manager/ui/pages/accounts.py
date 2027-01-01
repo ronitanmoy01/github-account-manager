@@ -119,6 +119,8 @@ class AccountsPage(BasePage):
         make_badge(line, view.status).pack(side="left", padx=(10, 0))
         make_badge(line, view.auth_label).pack(side="left", padx=(6, 0))
         detail = f"Token {view.masked_token}"
+        if view.refresh_label != "—":
+            detail += f"  •  refresh token: {view.refresh_label}"
         if view.scopes:
             detail += "  •  scopes: " + ", ".join(view.scopes)
         ctk.CTkLabel(

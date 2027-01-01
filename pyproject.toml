@@ -3,6 +3,15 @@ name = "github-account-manager"
 dynamic = ["version"]
 description = "Desktop GUI and CLI manager for multiple GitHub accounts using personal access tokens."
 readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "TanmoyTheBoT", email = "tanmoysarkershuvo@gmail.com" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
 requires-python = ">=3.12"
 dependencies = [
     "customtkinter>=5.2.2",
@@ -16,6 +25,12 @@ dependencies = [
 
 [project.scripts]
 gam = "github_manager.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/ronitanmoy01/github-account-manager"
+Source = "https://github.com/ronitanmoy01/github-account-manager"
+Repository = "https://github.com/ronitanmoy01/github-account-manager"
+Issues = "https://github.com/ronitanmoy01/github-account-manager/issues"
 
 [dependency-groups]
 dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
