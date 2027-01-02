@@ -40,7 +40,7 @@ def app_ctx(make_ctx, fake_github, fake_oauth):
 
 # ----- version + config ---------------------------------------------------
 def test_version_module_is_the_single_source():
-    assert version.__version__ == "0.0.1"
+    assert version.__version__ == "0.0.2"
     assert version.APP_NAME == "GitHub Account Manager"
     assert version.GITHUB_CLIENT_ID == "Ov23liIfpxvsNXpTf7cb"
     assert version.default_client_id() == version.GITHUB_CLIENT_ID
