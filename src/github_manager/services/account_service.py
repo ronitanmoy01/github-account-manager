@@ -47,6 +47,7 @@ class AccountView:
     record: AccountRecord
     masked_token: str
     scopes: tuple[str, ...]
+    profile_label: str = "—"  # last stored profile check: Public / Spammy / Unknown
 
     @property
     def username(self) -> str:
@@ -91,6 +92,21 @@ class ValidationResult:
     identity: gh_accounts.AccountIdentity | None = None
 
 
+@dataclass
+class ProfileCheck:
+    """Public (token-less) profile lookup result for one account."""
+
+    account: str
+    public: bool | None
+    message: str = ""
+
+    @property
+    def label(self) -> str:
+        if self.public is None:
+            return "Unknown"
+        return "Public" if self.public else "Spammy"
+
+
 class AccountService:
     def __init__(
         self,
@@ -123,12 +139,38 @@ class AccountService:
         return self._usable_token(rec, refresh_if_expired=True)
 
     def _view(self, rec: AccountRecord) -> AccountView:
+        profile = rec.profile_label or "—"
         try:
             token = self._security.decrypt(rec.token_encrypted)
         except SecurityError:
-            return AccountView(rec, "<undecryptable>", ())
+            return AccountView(rec, "<undecryptable>", (), profile)
         scopes = tuple(s for s in rec.scopes.split(",") if s)
-        return AccountView(rec, mask_token(token), scopes)
+        return AccountView(rec, mask_token(token), scopes, profile)
+
+    # ----- public profile (spam/flag) check --------------------------------
+    def check_profile(self, username: str) -> ProfileCheck:
+        """Look up the public github.com profile without any token.
+
+        404 means GitHub hides the profile (spam-flagged/suspended account).
+        """
+        view = self.get_account(username)
+        try:
+            public = gh_accounts.public_profile_available(self._client, view.username)
+            message = "" if public else "Public profile returns 404 (hidden or flagged by GitHub)."
+            result = ProfileCheck(view.username, public, message)
+        except Exception as exc:  # network hiccup: keep the other accounts going
+            result = ProfileCheck(view.username, None, str(exc))
+        self.remember_profile(view.username, result.public)
+        return result
+
+    def remember_profile(self, username: str, public: bool | None) -> None:
+        """Persist the profile result so the Spammy/Public badge survives restarts."""
+        label = "Unknown" if public is None else ("Public" if public else "Spammy")
+        self._db.update_account(username, profile_label=label)
+
+    def check_profiles(self) -> list[ProfileCheck]:
+        """Check every connected account, one public request at a time (paced)."""
+        return [self.check_profile(v.username) for v in self.list_accounts()]
 
     # ----- writes ---------------------------------------------------------
     def add_account(self, token: str) -> AccountView:

@@ -56,6 +56,7 @@ class FakeGitHub:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     starred: dict[str, set[str]] = field(default_factory=dict)
     followed: dict[str, set[str]] = field(default_factory=dict)
+    hidden_profiles: set[str] = field(default_factory=set)  # lowercase; 404 on github.com
     calls: list[Call] = field(default_factory=list)
     fail_next: list[tuple[int, dict[str, str], dict[str, Any]]] = field(default_factory=list)
 
@@ -113,6 +114,16 @@ class FakeGitHub:
         if self.fail_next:
             status, headers, payload = self.fail_next.pop(0)
             return httpx.Response(status, json=payload, headers=headers, request=request)
+
+        # Token-less public profile lookup: GitHubClient.public_get("https://github.com/<name>").
+        if request.url.host == "github.com" and request.method == "GET":
+            parts = [p for p in path.split("/") if p]
+            name = parts[-1].lower() if parts else ""
+            if request.headers.get("accept") != "text/html":
+                return httpx.Response(406, text="Not Acceptable", request=request)
+            if name in self.hidden_profiles:
+                return httpx.Response(404, text="Not Found", request=request)
+            return httpx.Response(200, text="<html>profile</html>", request=request)
 
         user = self.api_tokens.get(token or "")
         if token and (token in self.revoked or user is None):

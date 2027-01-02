@@ -81,6 +81,41 @@ def test_activity_log_and_clear(tmp_path):
     assert db.list_activity() == []
 
 
+def test_profile_label_column_and_ui_state_survive_reopen(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    db = DatabaseService(path)
+    db.add_account("Alice", "c1")
+    db.update_account("alice", profile_label="Spammy")
+    db.set_state("star:Alice", "Starred")
+    db.set_state("star:Alice", "Not starred")  # latest write wins
+    db.set_state("follow:Alice", "Following")
+
+    reopened = DatabaseService(path)
+    assert reopened.get_account("alice").profile_label == "Spammy"
+    assert reopened.state_prefix("star:") == {"Alice": "Not starred"}
+    assert reopened.state_prefix("follow:") == {"Alice": "Following"}
+    assert reopened.get_state("missing") is None
+
+
+def test_old_database_without_profile_label_is_migrated(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " username TEXT NOT NULL UNIQUE, token_encrypted TEXT NOT NULL,"
+        " avatar_url TEXT NOT NULL DEFAULT '', html_url TEXT NOT NULL DEFAULT '',"
+        " scopes TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'connected',"
+        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL,"
+        " last_checked_at TEXT, last_error TEXT);"
+        "INSERT INTO accounts (username, token_encrypted, created_at, updated_at)"
+        " VALUES ('Old', 'c', 't', 't');"
+    )
+    conn.commit()
+    conn.close()
+    rec = DatabaseService(path).get_account("old")
+    assert rec.username == "Old" and rec.profile_label == ""
+
+
 def test_backup_creates_consistent_copy(tmp_path):
     db = DatabaseService(tmp_path / "db.sqlite3")
     db.add_account("Alice", "c1")

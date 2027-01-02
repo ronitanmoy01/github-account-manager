@@ -767,6 +767,7 @@ def _print_status_table(rows) -> None:
     table = Table(title=f"GitHub Account Manager — Accounts: {len(rows)}", header_style="bold cyan")
     table.add_column("Username", style="bold")
     table.add_column("Auth")
+    table.add_column("Profile")
     table.add_column("Star")
     table.add_column("Follow")
     if not rows:
@@ -774,8 +775,13 @@ def _print_status_table(rows) -> None:
         return
     for row in rows:
         auth_color = "green" if row.auth == "Valid" else "red"
+        profile_color = {"Public": "green", "Spammy": "red"}.get(row.profile, "dim")
         table.add_row(
-            row.username, f"[{auth_color}]{row.auth}[/{auth_color}]", row.star, row.follow
+            row.username,
+            f"[{auth_color}]{row.auth}[/{auth_color}]",
+            f"[{profile_color}]{row.profile}[/{profile_color}]",
+            row.star,
+            row.follow,
         )
     console.print(table)
 

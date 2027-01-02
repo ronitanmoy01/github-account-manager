@@ -1,6 +1,6 @@
 # GitHub Account Manager (GAM) 🐙
 
-A local desktop GUI (CustomTkinter) and CLI (Typer + Rich) for managing multiple GitHub accounts: account metadata, encrypted credential storage, an optional OAuth App device-flow login (with automatic token refresh when GitHub's "Token expiration" is enabled), repository star manager, follow manager, bulk validation, backups and an activity log. Both frontends share one backend, one SQLite database, one configuration directory and one GitHub API client, so changes made in the GUI show up in the CLI immediately and vice versa.
+A local desktop GUI (PyQt5 / Qt Widgets) and CLI (Typer + Rich) for managing multiple GitHub accounts: account metadata, encrypted credential storage, an optional OAuth App device-flow login (with automatic token refresh when GitHub's "Token expiration" is enabled), repository star manager, follow manager, bulk validation, backups and an activity log. Both frontends share one backend, one SQLite database, one configuration directory and one GitHub API client, so changes made in the GUI show up in the CLI immediately and vice versa.
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python Version"></a>
@@ -19,7 +19,11 @@ GAM is **not** affiliated with, maintained, authorized, sponsored, or officially
 - ⭐ Repository Star Manager — accept `owner/repo` or any `https://github.com/owner/repo` URL, show repository info and per-account star status, and star/unstar using one explicitly selected account or `--all` (with confirmation).
 - 👥 Follow Manager — look up users, show followers/profile, per-account follow status, and follow/unfollow using one explicitly selected account or `--all` (with confirmation).
 - ✅ Status checker — validate every account and optionally check a repository's star status and a target user's follow status across all connected accounts in parallel.
+- 🚩 Profile check (Public / Spammy) — each account's public `github.com/<username>` profile is looked up **without any token** (404 = hidden/flagged by GitHub → "Spammy"). The latest result per account is stored in the database (`accounts.profile_label`) and shown in the Accounts, Dashboard, Repositories and Following tables, and as a `PROFILE` column in `gam account validate-all`. Bulk star/follow check every account too, and failed accounts are never dropped from the results table.
+- ⏱️ Human-like pacing — every request (token or not) waits a random 0.4–1.4 s (`REQUEST_DELAY`) first; mutating calls (star/unstar/follow/unfollow) wait 1.0–2.0 s (`MUTATION_DELAY`) per GitHub's best practices. Parallel status/validate workers take turns so one IP never fires a burst; a transient 5xx is retried once. Bulk star/follow are sequential and paced per account.
+- 💾 Latest results are remembered — the last Star/Follow status per account is stored in the `ui_state` table and restored on the Dashboard the next time the app opens.
 - 🗂️ Activity logs — every add/remove/validate/star/follow action is recorded with timestamp, account, target and status; viewable in the GUI and via `gam logs`.
+- 🖥️ Modern desktop GUI — PyQt5 (Qt Widgets) with a GitHub-inspired dark/light theme, sidebar navigation, model/view tables, background workers, toasts and the same backend services as the CLI.
 - ⚙️ Settings — dark / light / system theme, request timeout, parallel worker count, config paths, database backup, security overview.
 - 💻 Cross-platform (Windows, macOS, Linux), local-only (SQLite + keyring), supports 15+ accounts (no hard-coded limit).
 
@@ -60,15 +64,17 @@ Run from the checkout:
 ```powershell
 uv run gam                 # launch the GUI (no subcommand opens the GUI)
 uv run gam gui             # explicit GUI
+uv run gam-gui             # the dedicated GUI entry point
 uv run gam --help
 uv run gam --version
 ```
 
-Or use the globally installed `gam` command directly (`pip install` / `uv tool install`):
+Or use the globally installed `gam` / `gam-gui` commands directly (`pip install` / `uv tool install`). PyQt5 is a regular dependency, so both the CLI and the GUI work out of the box:
 
 ```powershell
 gam --help
 gam gui
+gam-gui
 ```
 
 ### General
@@ -157,24 +163,26 @@ gam logs --limit 50 --account USERNAME
 
 ## 🖥️ GUI overview
 
-- **Sidebar** — Dashboard, Accounts, Repository, Follow, Activity, Settings, plus an always-visible "+ Add account" button and the connected-account count.
-- **Dashboard** — summary cards (accounts / connected / invalid / activity), the account table (avatar, username, status, masked token, star/follow columns), and a status-check panel where you can optionally enter a repository and a username to check across all accounts. The resulting status table shows `USERNAME / AUTH / STAR / FOLLOW`.
-- **Accounts** — search, status filter, sorting; per-account Validate, Update token (PAT) or Re-login (OAuth App), Remove (with confirmation), plus multi-select "Validate selected". Each card shows its auth method (OAuth App / PAT); the username and token/scope line are inline selectable fields (click or Ctrl+A, then Ctrl+C) — no Copy button needed. Accounts with a stored refresh token also show their refresh-token expiry on the card.
-- **Add account** — first asks which login method to use. "Sign in with GitHub (OAuth, recommended)" opens a dialog with the verification URL, the user code, Copy code, Open GitHub, a progress bar and Cancel; polling runs on a background thread and the dialog closes on success. "Personal Access Token" prompts for a PAT instead.
-- **Repository** — look up a repo by slug or URL, view info and per-account star status, then Star or Unstar. Pick one account, tick several, or choose "All accounts" for a bulk change; one confirmation covers the whole batch. The reference field has a Paste button.
-- **Follow Manager** — look up a user, view profile/followers, per-account follow status, then Follow or Unfollow with the same single/multi/"All accounts" selection. The username field has a Paste button.
-- **Activity** — filterable, colour-coded table of recorded actions in a selectable text area: drag to select any text and press Ctrl+C (or right-click → Copy), or Ctrl+A to select everything. Clear with confirmation.
-- **Copyable text everywhere** — every label, username, URL, path, toast and button caption in the GUI can be copied with right-click → Copy or Ctrl+C (text fields additionally support Ctrl+A and Cut / Copy / Paste); the Paste buttons read from the system clipboard.
-- **Settings** — theme (system/dark/light), timeout, workers, storage paths, backup button, security notes and "Validate all accounts".
+The interface uses Qt Widgets with a GitHub-inspired dark / light / system theme (background `#0D1117`, sidebar `#161B22`, cards `#21262D`, borders `#30363D`, primary `#238636`, accent `#58A6FF` in dark mode, plus a light palette).
 
-All network calls run on background threads and marshal results back to the Tk main loop, so the window never freezes. Success and error notifications appear as toasts.
+- **Sidebar** — Dashboard, Accounts, Repositories, Following, Activity, Settings, plus an always-visible "+ Add account" button, the connected-account count and the version.
+- **Dashboard** — summary cards (accounts / connected / invalid / activity entries), the account table (username, status, profile, auth method, masked token, star/follow columns — the last Star/Follow labels are restored from the database on the next launch), and a status-check panel where you can optionally enter a repository and a username to check across all accounts. The resulting status table shows `USERNAME / AUTH / PROFILE / STAR / FOLLOW`. Actions: Add account, Validate all, Refresh.
+- **Accounts** — model/view account table with live search, status filter (All / Connected / Invalid) and sorting (Username / Status / Auth / Last checked). Columns: username, status, profile, auth, masked token, refresh-token expiry, scopes, last checked, last error. The summary line shows totals plus the number of spammy accounts. Actions: Add account, Validate selected, Check profiles (token-less public lookup for every account), Refresh, plus Validate / Re-login (OAuth) / Update token (PAT) / Remove (with confirmation) on selected rows.
+- **Add account** — first asks which login method to use. "Sign in with GitHub (OAuth, recommended)" opens a dialog with the verification URL, the user code, Copy code, Open GitHub, a progress bar and Cancel; polling runs on a background thread (`QThreadPool`) and the dialog closes on success. "Personal Access Token" opens a masked field with a Show toggle instead.
+- **Repositories** — look up a repo by slug or URL (Paste button included), view the info card (visibility, archived flag, description, stars, owner, branch, language, URL + Copy URL) and a per-account star-status table with checkboxes. Pick one account from the dropdown, tick several accounts, or choose "All accounts" for a bulk change, then Star or Unstar. The table shows `Account / Status / Profile / Detail`; after a bulk run accounts whose public profile is hidden are marked "Spammy" with a note that the star may not count. The stargazer count refreshes afterwards.
+- **Following** — look up a user, view the profile card (circular avatar with initials fallback, name, follower/following counts, bio, URL + Copy URL) and a per-account follow-status table with checkboxes, then Follow or Unfollow with the same single/multi/"All accounts" selection. The table also shows the Profile column (Spammy flag after bulk runs). An account can never follow itself.
+- **Activity** — filter by account, colour-coded status column, select rows and "Copy selected" to copy them as TSV, Clear log with confirmation.
+- **Settings** — theme (system / dark / light), request timeout, parallel workers, storage paths with Copy buttons, "Back up database", security notes and "Validate all accounts".
+- **Clipboard** — text fields support the standard cut / copy / paste shortcuts, the Paste buttons read the system clipboard, and URLs/paths/codes are selectable text or have Copy buttons.
+
+All network calls run on a `QThreadPool` worker and deliver results back to the Qt main thread via signals, so the window never freezes. Success, info, warning and error notifications appear as bottom-right toasts plus the status bar.
 
 ## ⚙️ Configuration directory
 
 ```text
 ~/.config/github-account-manager/
 ├── database/
-│   └── accounts.sqlite3      # accounts (encrypted tokens) + activity_log
+│   └── accounts.sqlite3      # accounts (encrypted tokens, profile_label) + activity_log + ui_state
 ├── logs/
 │   └── application.log       # rotating log (1 MB × 3)
 ├── cache/
@@ -189,7 +197,8 @@ Runtime data lives outside the source tree. On Windows the default path is `%USE
 - PATs and OAuth App tokens are validated with `GET https://api.github.com/user` before being stored.
 - Tokens are encrypted client-side with Fernet (AES-128-CBC + HMAC-SHA256) using a key generated once and stored in the OS keyring under service `github-account-manager`, username `token-encryption-key`. Only ciphertext is written to SQLite.
 - If the keyring is unavailable the app refuses to save tokens rather than falling back to plaintext.
-- The GitHub client always uses HTTPS to `api.github.com` with TLS verification enabled, a 15s default timeout (configurable 1–120s), GitHub API version `2022-11-28`, and handles 401/403/404/422, primary/secondary rate limits (respecting `Retry-After` and `X-RateLimit-*`) and network errors with clear messages.
+- The GitHub client always uses HTTPS to `api.github.com` with TLS verification enabled, a 15s default timeout (configurable 1–120s), GitHub API version `2026-03-10`, and handles 401/403/404/422, primary/secondary rate limits (respecting `Retry-After` and `X-RateLimit-*`), transient 5xx retries and network errors with clear messages.
+- The public profile check talks to `https://github.com/<username>` **without any token** (`Accept: text/html`, no Authorization header). A 404 means GitHub hides the profile (flagged/suspended) → shown as "Spammy"; any other error is shown as "Unknown", never "Spammy".
 - The database, logs and activity records never contain a plaintext token; the GUI only displays the masked form (`abcd…wxyz`).
 - OAuth App tokens use the same Fernet/keyring path, so they are ciphertext at rest. Device-flow polling happens over HTTPS to `github.com`; no client secret, private key or redirect URL is involved (public OAuth client), and tokens are never printed by `config show`, `auth status` or the logs.
 - Schema upgrades are additive (`ALTER TABLE … ADD COLUMN` guarded by `PRAGMA table_info`), so databases created by earlier versions keep working and existing PAT accounts are untouched (`auth_method = 'existing'`).
@@ -202,11 +211,11 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-Tests mock all GitHub API calls with `httpx.MockTransport`, use a temporary `GAM_CONFIG_DIR` and an in-memory fake keyring, so they never touch the network, the real keyring or your real data. Useful test helpers live in `tests/conftest.py`.
+Tests mock all GitHub API calls with `httpx.MockTransport`, use a temporary `GAM_CONFIG_DIR` and an in-memory fake keyring, so they never touch the network, the real keyring or your real data. Useful test helpers live in `tests/conftest.py`. GUI tests set `QT_QPA_PLATFORM=offscreen` automatically, so they run headless on CI and on machines without a display.
 
 ## ❓ Troubleshooting
 
-- 🔐 If `uv run gam gui` fails with `ImportError: DLL load failed while importing _tkinter` on Windows, your machine's version APIs may report a non-NT platform (platform id 1), which makes Tcl abort. `gam gui` relaunches itself once with `__COMPAT_LAYER=WIN8RTM` to work around it; if you run the GUI module directly, set that variable yourself.
+- 🖼️ The GUI is built with PyQt5 (Qt 5). If Qt cannot load a platform plugin in a headless environment, set `QT_QPA_PLATFORM=offscreen` for tests/smoke runs. On Linux, a desktop session (X11 or Wayland) is needed for the window to appear.
 - 🔍 Check **Settings** / `gam config path` for the storage paths; back up the database with `gam db backup`.
 - 👤 Revoking the GAM OAuth App on GitHub invalidates its tokens — accounts are marked invalid on the next validation; use Re-login / `gam auth login --relogin USERNAME`.
 - 🗝️ Deleting the keyring entry (`github-account-manager` / `token-encryption-key`) makes existing encrypted tokens undecryptable; remove and re-add those accounts.

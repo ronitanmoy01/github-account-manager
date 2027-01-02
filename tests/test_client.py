@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import httpx
 import pytest
 
@@ -19,7 +22,10 @@ from github_manager.github.client import (
 
 def client_for(handler, **kwargs) -> GitHubClient:
     return GitHubClient(
-        transport=httpx.MockTransport(handler), sleep=kwargs.pop("sleep", lambda _s: None), **kwargs
+        transport=httpx.MockTransport(handler),
+        sleep=kwargs.pop("sleep", lambda _s: None),
+        rng=kwargs.pop("rng", lambda lo, hi: 0.0),  # pauses are zero unless a test asks
+        **kwargs,
     )
 
 
@@ -128,7 +134,8 @@ def test_rate_limit_with_retry_after_is_retried_once():
 
     client = client_for(handler, sleep=sleeps.append)
     result = client.request("GET", "/user", "t")
-    assert result.status_code == 200 and calls["n"] == 2 and sleeps == [3.0]
+    assert result.status_code == 200 and calls["n"] == 2
+    assert sleeps == [0.0, 3.0, 0.0]  # pause, retry-after wait, pause before the retry
 
 
 def test_rate_limit_too_long_raises_without_sleeping():
@@ -143,7 +150,7 @@ def test_rate_limit_too_long_raises_without_sleeping():
     )
     with pytest.raises(RateLimitError) as excinfo:
         client.request("GET", "/user", "t")
-    assert excinfo.value.retry_after == 999 and sleeps == []
+    assert excinfo.value.retry_after == 999 and sleeps == [0.0]
 
 
 def test_secondary_rate_limit_429():
@@ -169,3 +176,89 @@ def test_tls_verification_is_never_disabled():
         assert client._http._transport._pool._ssl_context is not None
     finally:
         client.close()
+
+
+# ----- token-less public lookups ------------------------------------------
+def test_public_get_sends_html_accept_no_token_and_pauses():
+    seen = {}
+    sleeps: list[float] = []
+
+    def handler(request):
+        seen.update(request.headers)
+        return httpx.Response(200, text="<html>")
+
+    client = client_for(handler, sleep=sleeps.append, rng=lambda lo, hi: hi)
+    assert client.public_get("https://github.com/alice") == 200
+    assert seen["accept"] == "text/html"
+    assert "authorization" not in seen
+    assert sleeps == [1.4]  # PUBLIC_DELAY upper bound from the injected rng
+
+
+def test_public_get_404_raises_not_found():
+    client = client_for(lambda r: httpx.Response(404, text="Not Found"))
+    with pytest.raises(NotFoundError):
+        client.public_get("https://github.com/hidden")
+
+
+def test_every_request_waits_a_random_pause_token_or_not():
+    sleeps: list[float] = []
+    client = client_for(
+        lambda r: httpx.Response(200, json={}),
+        sleep=sleeps.append,
+        rng=lambda lo, hi: lo,
+    )
+    client.request("GET", "/users/target", None)  # token-less
+    client.request("GET", "/user", "tok")
+    assert sleeps == [0.4, 0.4]
+
+
+def test_parallel_requests_never_pause_at_the_same_time():
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def slow_sleep(_seconds):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+        with guard:
+            active -= 1
+
+    client = client_for(lambda r: httpx.Response(200, json={}), sleep=slow_sleep)
+    threads = [
+        threading.Thread(target=lambda: client.request("GET", "/user", "tok")) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1  # the pause lock queues parallel status/validate workers
+
+
+def test_mutating_requests_pause_at_least_one_second():
+    sleeps: list[float] = []
+    client = client_for(
+        lambda r: httpx.Response(204),
+        sleep=sleeps.append,
+        rng=lambda lo, hi: lo,
+    )
+    client.request("GET", "/user/starred/octo/demo", "tok")
+    client.request("PUT", "/user/starred/octo/demo", "tok")
+    client.request("DELETE", "/user/starred/octo/demo", "tok")
+    assert sleeps == [0.4, 1.0, 1.0]
+
+
+def test_transient_5xx_is_retried_once():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(502, json={"message": "Bad Gateway"})
+        return httpx.Response(200, json={"ok": True})
+
+    client = client_for(handler)
+    assert client.request("GET", "/user", "tok").status_code == 200
+    assert calls["n"] == 2

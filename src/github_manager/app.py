@@ -26,6 +26,7 @@ class StatusRow:
     star: str = "Unknown"
     follow: str = "Unknown"
     detail: str = ""
+    profile: str = "Unknown"  # Public / Spammy / Unknown (token-less profile lookup)
 
 
 class AppContext:
@@ -86,23 +87,34 @@ class AppContext:
             return []
 
         def check(view) -> StatusRow:
-            result = self.accounts.validate_account(view.username)
-            row = StatusRow(
-                view.username,
-                "Valid" if result.valid else "Invalid",
-                detail="" if result.valid else result.message,
-            )
-            if not result.valid:
+            try:
+                result = self.accounts.validate_account(view.username)
+                row = StatusRow(
+                    view.username,
+                    "Valid" if result.valid else "Invalid",
+                    detail="" if result.valid else result.message,
+                )
+                row.profile = self.accounts.check_profile(view.username).label
+                if not result.valid:
+                    return row
+                if repository:
+                    row.star = self.stars.status_for_account(view.username, repository).label
+                if follow_user:
+                    row.follow = self.follows.status_for_account(view.username, follow_user).label
                 return row
-            if repository:
-                row.star = self.stars.status_for_account(view.username, repository).label
-            if follow_user:
-                row.follow = self.follows.status_for_account(view.username, follow_user).label
-            return row
+            except Exception as exc:  # one bad account never removes its row
+                return StatusRow(view.username, "Invalid", detail=str(exc))
 
         workers = min(self.settings.max_workers, len(views))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="status-check") as pool:
-            return list(pool.map(check, views))
+            rows = list(pool.map(check, views))
+        # Remember the latest star/follow labels so the GUI shows them next launch.
+        for row in rows:
+            if repository and row.star in ("Starred", "Not starred"):
+                self.database.set_state("star:" + row.username, row.star)
+            if follow_user and row.follow in ("Following", "Not following"):
+                self.database.set_state("follow:" + row.username, row.follow)
+        return rows
 
     def close(self) -> None:
         self.client.close()

@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     auth_method TEXT NOT NULL DEFAULT 'existing',
     user_id INTEGER,
     refresh_token_encrypted TEXT NOT NULL DEFAULT '',
-    token_expires_at TEXT
+    token_expires_at TEXT,
+    profile_label TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS activity_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,6 +38,10 @@ CREATE TABLE IF NOT EXISTS activity_log (
     message TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_activity_timestamp ON activity_log(timestamp);
+CREATE TABLE IF NOT EXISTS ui_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -61,6 +66,7 @@ class AccountRecord:
     user_id: int | None = None
     refresh_token_encrypted: str = ""
     token_expires_at: str | None = None
+    profile_label: str = ""  # last public-profile check: Public / Spammy / Unknown
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> AccountRecord:
@@ -125,6 +131,7 @@ class DatabaseService:
             "user_id": "INTEGER",
             "refresh_token_encrypted": "TEXT NOT NULL DEFAULT ''",
             "token_expires_at": "TEXT",
+            "profile_label": "TEXT NOT NULL DEFAULT ''",
         }
         for column, ddl in additions.items():
             if column not in existing:
@@ -197,6 +204,7 @@ class DatabaseService:
             "user_id",
             "refresh_token_encrypted",
             "token_expires_at",
+            "profile_label",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -254,6 +262,27 @@ class DatabaseService:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM activity_log")
         return cur.rowcount
+
+    # ----- last-check results (shown again next launch) -------------------
+    def get_state(self, key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM ui_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO ui_state (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    def state_prefix(self, prefix: str) -> dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value FROM ui_state WHERE key LIKE ?", (prefix + "%",)
+            ).fetchall()
+        return {r["key"][len(prefix) :]: r["value"] for r in rows}
 
     # ----- maintenance ----------------------------------------------------
     def backup(self, backups_dir: Path | str) -> Path:

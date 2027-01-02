@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from github_manager.core.logging import get_logger
 from github_manager.core.security import token_kind
+from github_manager.github import accounts as gh_accounts
 from github_manager.github import stars as gh_stars
 from github_manager.github.client import GitHubAPIError, GitHubClient
 from github_manager.services.account_service import AccountService, AccountView
@@ -21,6 +22,7 @@ class AccountStarStatus:
     account: str
     starred: bool | None
     message: str = ""
+    spammy: bool = False  # set on bulk results when the account's public profile is hidden
 
     @property
     def label(self) -> str:
@@ -48,8 +50,8 @@ class StarService:
         try:
             token = self._accounts.get_token(view.username)
             starred = gh_stars.is_starred(self._client, token, owner, repo)
-            return AccountStarStatus(view.username, starred)
-        except GitHubAPIError as exc:
+            return AccountStarStatus(view.username, starred, spammy=view.profile_label == "Spammy")
+        except Exception as exc:  # one bad account must never drop the rest of the table
             return AccountStarStatus(view.username, None, str(exc))
 
     def status_for_all(self, reference: str) -> list[AccountStarStatus]:
@@ -99,6 +101,20 @@ class StarService:
         for username in usernames:
             try:
                 results.append(self.set_starred(username, f"{owner}/{repo}", starred))
-            except GitHubAPIError as exc:
+            except Exception as exc:  # keep the loop going for the remaining accounts
                 results.append(AccountStarStatus(username, None, str(exc)))
+        # Token-less public profile check; stored so the next open still shows Spammy.
+        for result in results:
+            if result.starred is None:
+                continue
+            try:
+                public = gh_accounts.public_profile_available(self._client, result.account)
+            except Exception:
+                continue  # transient lookup failure leaves the stored label alone
+            self._accounts.remember_profile(result.account, public)
+            if not public:
+                result.spammy = True
+                result.message = (
+                    "Public profile is hidden by GitHub (Spammy); the star may not count."
+                )
         return results

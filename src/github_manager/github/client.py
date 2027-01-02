@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -14,8 +15,14 @@ from github_manager.core.security import token_kind
 from github_manager.version import __version__
 
 API_BASE = "https://api.github.com"
+WEB_BASE = "https://github.com"
 API_VERSION = "2026-03-10"
 USER_AGENT = f"GitHub-Account-Manager/{__version__}"
+# Random pause before every request, so one IP never looks like a burst.
+REQUEST_DELAY = (0.4, 1.4)
+# GitHub's REST best practices ask for >=1 s between mutating calls (star/unstar/follow).
+MUTATION_DELAY = (1.0, 2.0)
+MUTATING_METHODS = ("PUT", "POST", "PATCH", "DELETE")
 
 
 class GitHubAPIError(Exception):
@@ -217,10 +224,13 @@ class GitHubClient:
         base_url: str = API_BASE,
         limiter: RateLimiter | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        rng: Callable[[float, float], float] = random.uniform,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.rate_limiter = limiter or RateLimiter(sleep=sleep)
         self._sleep = sleep
+        self._rng = rng
+        self._pause_lock = threading.Lock()  # parallel workers queue up instead of bursting
         self._http = httpx.Client(
             base_url=self.base_url,
             timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
@@ -242,6 +252,24 @@ class GitHubClient:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    def public_get(self, url: str) -> int:
+        """HTTP status of a public web page (no token, no API rate limit)."""
+        self.pause()
+        try:
+            # The website rejects the API's Accept header with 406; ask for HTML.
+            resp = self._http.get(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+        except httpx.HTTPError as exc:
+            raise NetworkError(f"Network error calling GitHub: {exc}") from exc
+        if resp.status_code >= 400:
+            raise _error_from_response(resp)
+        return resp.status_code
+
+    def pause(self, *, mutation: bool = False) -> None:
+        """Random human-like delay; the lock spaces out concurrent worker threads too."""
+        low, high = MUTATION_DELAY if mutation else REQUEST_DELAY
+        with self._pause_lock:
+            self._sleep(self._rng(low, high))
+
     def request(
         self,
         method: str,
@@ -250,7 +278,9 @@ class GitHubClient:
         *,
         allow_not_found: bool = False,
         _retry: bool = True,
+        _attempt: int = 0,
     ) -> APIResult:
+        self.pause(mutation=method in MUTATING_METHODS)
         self.rate_limiter.wait_if_needed()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         if method in ("PUT", "DELETE"):
@@ -281,6 +311,16 @@ class GitHubClient:
                 self._sleep(error.retry_after)
                 return self.request(
                     method, path, token, allow_not_found=allow_not_found, _retry=False
+                )
+            # GitHub occasionally returns a transient 5xx; retry once (request() pauses again).
+            if resp.status_code >= 500 and _attempt == 0:
+                return self.request(
+                    method,
+                    path,
+                    token,
+                    allow_not_found=allow_not_found,
+                    _retry=_retry,
+                    _attempt=1,
                 )
             raise error
         body: Any = None

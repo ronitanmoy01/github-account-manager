@@ -89,6 +89,54 @@ def test_activity_is_recorded_for_account_lifecycle(ctx):
     assert actions[:3] == ["account_removed", "validate", "account_added"]
 
 
+def test_profiles_are_checked_without_a_token_and_persisted(ctx, fake_github):
+    add(ctx, "alice")
+    add(ctx, "bob")
+    fake_github.hidden_profiles.add("bob")
+    results = {r.account: r for r in ctx.accounts.check_profiles()}
+    assert results["alice"].label == "Public" and results["bob"].label == "Spammy"
+    web = [c for c in fake_github.calls if c.path in ("/alice", "/bob")]
+    assert {c.path for c in web} == {"/alice", "/bob"} and all(c.token is None for c in web)
+    # Stored in the database, so a fresh service (next app open) still shows them.
+    stored = {v.username: v.profile_label for v in ctx.accounts.list_accounts()}
+    assert stored == {"alice": "Public", "bob": "Spammy"}
+
+
+def test_profile_check_failure_is_unknown_not_spammy(ctx, fake_github):
+    add(ctx, "alice")
+    fake_github.fail_next.append((500, {}, {"message": "boom"}))
+    result = ctx.accounts.check_profile("alice")
+    assert result.public is None and result.label == "Unknown"
+
+
+def test_bulk_star_flags_spammy_and_checks_profile_once_per_account(ctx, fake_github):
+    add(ctx, "alice")
+    add(ctx, "bob")
+    fake_github.hidden_profiles.add("bob")
+    results = ctx.stars.set_starred_many(["alice", "bob"], "octo/demo", True)
+    by_name = {r.account: r for r in results}
+    assert by_name["alice"].starred is True and by_name["alice"].spammy is False
+    assert by_name["bob"].starred is True and by_name["bob"].spammy is True
+    assert "Spammy" in by_name["bob"].message
+    # One token-less web lookup per account, no Authorization header sent to github.com.
+    web = [c for c in fake_github.calls if c.path in ("/alice", "/bob")]
+    assert len(web) == 2 and all(c.token is None for c in web)
+    assert ctx.accounts.get_account("bob").profile_label == "Spammy"
+
+
+def test_bulk_follow_flags_spammy_and_skips_profile_check_for_failures(ctx, fake_github):
+    add(ctx, "alice")
+    add(ctx, "bob")
+    fake_github.hidden_profiles.add("alice")
+    fake_github.revoked.add(TOKENS["bob"])
+    results = ctx.follows.set_following_many(["alice", "bob"], "target", True)
+    by_name = {r.account: r for r in results}
+    assert by_name["alice"].spammy is True
+    assert by_name["bob"].following is None
+    web = [c for c in fake_github.calls if c.path in ("/alice", "/bob")]
+    assert [c.path for c in web] == ["/alice"]
+
+
 # ----- repository + stars -------------------------------------------------
 def test_repository_lookup_by_slug_and_url(ctx):
     info = ctx.repositories.get_info("octo/demo")
@@ -241,3 +289,19 @@ def test_check_status_validates_references_before_calling_api(ctx):
     add(ctx, "alice")
     with pytest.raises(ValueError):
         ctx.check_status(repository="not a repo")
+
+
+def test_check_status_sets_profile_and_persists_latest_labels(ctx, fake_github):
+    add(ctx, "alice")
+    add(ctx, "bob")
+    fake_github.hidden_profiles.add("bob")
+    rows = {r.username: r for r in ctx.check_status(repository="octo/demo", follow_user="target")}
+    assert rows["alice"].profile == "Public" and rows["bob"].profile == "Spammy"
+    assert ctx.database.state_prefix("star:") == {
+        "alice": "Not starred",
+        "bob": "Not starred",
+    }
+    assert ctx.database.state_prefix("follow:") == {
+        "alice": "Not following",
+        "bob": "Not following",
+    }
